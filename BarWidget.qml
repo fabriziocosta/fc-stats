@@ -37,6 +37,7 @@ Ui.BarWidget {
   property real sessionStartElapsed: -1
   property string hoveredSeries: ""
   property int hoveredSampleIndex: -1
+  property bool hoveredIsPeak: false
   property bool controlHeld: false
   property var cursorGraph: null
   property real cursorX: 0
@@ -92,10 +93,13 @@ Ui.BarWidget {
     if (!series || index < 0 || index >= samples.length) return ""
     var sample = samples[index]
     var label = metricLabel(series)
+    var timestamp = hoveredIsPeak && isFinite(Number(sample[series + "MaxTime"]))
+      ? Number(sample[series + "MaxTime"]) : sample.time
+    var value = hoveredIsPeak ? sample[series + "Max"] : sample[series]
     return strings.t("hover.details")
-      .arg(formatSampleTime(sample.time))
+      .arg(formatSampleTime(timestamp))
       .arg(label)
-      .arg(metricDisplay(series, sample))
+      .arg(metricDisplayValue(series, value, sample))
   }
 
   function setting(name, fallback) {
@@ -126,9 +130,13 @@ Ui.BarWidget {
   }
 
   function metricDisplay(series, data) {
-    if (!data || data[series] === null || data[series] === undefined || !isFinite(Number(data[series])))
+    return metricDisplayValue(series, data ? data[series] : null, data)
+  }
+
+  function metricDisplayValue(series, rawValue, data) {
+    if (rawValue === null || rawValue === undefined || !isFinite(Number(rawValue)))
       return "—"
-    var value = Number(data[series])
+    var value = Number(rawValue)
     if (["cpu", "memory", "swap", "gpu", "gpuMemory"].indexOf(series) !== -1)
       return Commons.I18n.formatNumber(value, 1) + "%"
     if (series === "load") return Commons.I18n.formatNumber(value, 2)
@@ -223,7 +231,18 @@ Ui.BarWidget {
     var cpuMean = cpuWeight > 0
       ? (a.cpu * aCpuWeight + b.cpu * bCpuWeight) / cpuWeight
       : mean(a.cpu, b.cpu)
-    var merged = { time: a.time, elapsed: a.elapsed, sampleCount: count, cpuWeightMs: cpuWeight,
+    var aElapsed = Number(a.elapsed)
+    var bElapsed = Number(b.elapsed)
+    var aTime = Number(a.time)
+    var bTime = Number(b.time)
+    var merged = {
+      time: (aTime * aCount + bTime * bCount) / count,
+      elapsed: (aElapsed * aCount + bElapsed * bCount) / count,
+      startTime: a.startTime === undefined ? a.time : a.startTime,
+      endTime: b.endTime === undefined ? b.time : b.endTime,
+      startElapsed: a.startElapsed === undefined ? a.elapsed : a.startElapsed,
+      endElapsed: b.endElapsed === undefined ? b.elapsed : b.endElapsed,
+      sampleCount: count, cpuWeightMs: cpuWeight,
                    batteryState: a.batteryState || b.batteryState }
     for (var i = 0; i < metricFields.length; i++) {
       var field = metricFields[i]
@@ -238,10 +257,26 @@ Ui.BarWidget {
       var rightMin = rightValid ? (b[field + "Min"] === undefined ? right : b[field + "Min"]) : null
       var leftMax = leftValid ? (a[field + "Max"] === undefined ? left : a[field + "Max"]) : null
       var rightMax = rightValid ? (b[field + "Max"] === undefined ? right : b[field + "Max"]) : null
-      var mins = [leftMin, rightMin].filter(function(value) { return typeof value === "number" && isFinite(value) })
-      var maxs = [leftMax, rightMax].filter(function(value) { return typeof value === "number" && isFinite(value) })
-      merged[field + "Min"] = mins.length ? Math.min.apply(Math, mins) : null
-      merged[field + "Max"] = maxs.length ? Math.max.apply(Math, maxs) : null
+      var leftMinValid = typeof leftMin === "number" && isFinite(leftMin)
+      var rightMinValid = typeof rightMin === "number" && isFinite(rightMin)
+      var leftMaxValid = typeof leftMax === "number" && isFinite(leftMax)
+      var rightMaxValid = typeof rightMax === "number" && isFinite(rightMax)
+      var takeLeftMin = leftMinValid && (!rightMinValid || leftMin <= rightMin)
+      var takeLeftMax = leftMaxValid && (!rightMaxValid || leftMax >= rightMax)
+      merged[field + "Min"] = takeLeftMin ? leftMin : (rightMinValid ? rightMin : null)
+      merged[field + "Max"] = takeLeftMax ? leftMax : (rightMaxValid ? rightMax : null)
+      merged[field + "MinTime"] = takeLeftMin
+        ? (a[field + "MinTime"] === undefined ? a.time : a[field + "MinTime"])
+        : (rightMinValid ? (b[field + "MinTime"] === undefined ? b.time : b[field + "MinTime"]) : null)
+      merged[field + "MaxTime"] = takeLeftMax
+        ? (a[field + "MaxTime"] === undefined ? a.time : a[field + "MaxTime"])
+        : (rightMaxValid ? (b[field + "MaxTime"] === undefined ? b.time : b[field + "MaxTime"]) : null)
+      merged[field + "MinElapsed"] = takeLeftMin
+        ? (a[field + "MinElapsed"] === undefined ? a.elapsed : a[field + "MinElapsed"])
+        : (rightMinValid ? (b[field + "MinElapsed"] === undefined ? b.elapsed : b[field + "MinElapsed"]) : null)
+      merged[field + "MaxElapsed"] = takeLeftMax
+        ? (a[field + "MaxElapsed"] === undefined ? a.elapsed : a[field + "MaxElapsed"])
+        : (rightMaxValid ? (b[field + "MaxElapsed"] === undefined ? b.elapsed : b[field + "MaxElapsed"]) : null)
     }
     return merged
   }
@@ -356,13 +391,18 @@ Ui.BarWidget {
       fan: metricAvailability.fan ? fanRpm : null,
       battery: metricAvailability.battery ? batteryWatts : null
     }
-    var sample = { time: wallTime, elapsed: elapsed, sampleCount: 1,
+    var sample = { time: wallTime, elapsed: elapsed, startTime: wallTime, endTime: wallTime,
+                   startElapsed: elapsed, endElapsed: elapsed, sampleCount: 1,
                    cpuWeightMs: intervalMs, batteryState: batteryState }
     for (var i = 0; i < metricFields.length; i++) {
       var field = metricFields[i]
       sample[field] = values[field]
       sample[field + "Min"] = values[field]
       sample[field + "Max"] = values[field]
+      sample[field + "MinTime"] = wallTime
+      sample[field + "MaxTime"] = wallTime
+      sample[field + "MinElapsed"] = elapsed
+      sample[field + "MaxElapsed"] = elapsed
     }
     var history = samples.slice(0)
     history.push(sample)
@@ -406,13 +446,16 @@ Ui.BarWidget {
       if (cursorInsideGraph && cursorGraph) {
         hoveredSeries = cursorGraph.series
         hoveredSampleIndex = cursorGraph.peakWithinPixels(cursorX, 20)
+        hoveredIsPeak = hoveredSampleIndex >= 0
       }
     } else if (cursorInsideGraph && cursorGraph) {
       hoveredSeries = cursorGraph.series
       hoveredSampleIndex = cursorGraph.sampleIndexAt(cursorX)
+      hoveredIsPeak = false
     } else {
       hoveredSeries = ""
       hoveredSampleIndex = -1
+      hoveredIsPeak = false
     }
   }
 
@@ -731,7 +774,11 @@ Ui.BarWidget {
     property string series: "cpu"
 
     function pointX(index, data, currentTime, logDuration) {
-      var age = currentTime - data[index].elapsed
+      return xAtElapsed(data[index].elapsed, currentTime, logDuration)
+    }
+
+    function xAtElapsed(elapsed, currentTime, logDuration) {
+      var age = currentTime - elapsed
       return graph.width * (1 - Math.log(1 + age / 1000) / logDuration)
     }
 
@@ -767,10 +814,13 @@ Ui.BarWidget {
       var bestValue = -Infinity
       var bestDistance = Infinity
       for (var i = 0; i < data.length; i++) {
-        var px = pointX(i, data, now, logDuration)
+        if (data[i][row.series] === null || data[i][row.series] === undefined) continue
+        var peakElapsed = Number(data[i][row.series + "MaxElapsed"])
+        if (!isFinite(peakElapsed)) peakElapsed = data[i].elapsed
+        var px = xAtElapsed(peakElapsed, now, logDuration)
         var distance = Math.abs(px - x)
         if (distance > radius) continue
-        var value = root.graphValue(row.series, data[i])
+        var value = root.graphRangeValue(row.series, data[i], "Max")
         if (value > bestValue || (value === bestValue && distance < bestDistance)) {
           bestIndex = i
           bestValue = value
@@ -818,24 +868,23 @@ Ui.BarWidget {
         var logDuration = Math.log(1 + duration / 1000)
         var scaleMax = root.seriesScaleMax(row.series, data)
 
-        // Compact buckets keep their extrema so older session spikes remain
-        // visible even after the average trace has been downsampled.
-        ctx.beginPath()
+        // Fill each compact time interval between its minimum and maximum,
+        // leaving the average trace visible over the preserved peak envelope.
         for (var envelope = 0; envelope < data.length; envelope++) {
           var bucket = data[envelope]
           if ((bucket.sampleCount || 1) < 2) continue
-          var bucketAge = now - bucket.elapsed
-          var bucketX = width * (1 - Math.log(1 + bucketAge / 1000) / logDuration)
+          var startElapsed = bucket.startElapsed === undefined ? bucket.elapsed : bucket.startElapsed
+          var endElapsed = bucket.endElapsed === undefined ? bucket.elapsed : bucket.endElapsed
+          var startX = row.xAtElapsed(startElapsed, now, logDuration)
+          var endX = row.xAtElapsed(endElapsed, now, logDuration)
           var lowPercent = root.graphRangePercent(row.series, bucket, "Max", scaleMax)
           var highPercent = root.graphRangePercent(row.series, bucket, "Min", scaleMax)
           var lowY = height - 2 - lowPercent * (height - 4) / 100
           var highY = height - 2 - highPercent * (height - 4) / 100
-          ctx.moveTo(bucketX, lowY)
-          ctx.lineTo(bucketX, highY)
+          ctx.fillStyle = Qt.rgba(row.trace.r, row.trace.g, row.trace.b, 0.18)
+          ctx.fillRect(Math.min(startX, endX), Math.min(lowY, highY),
+                       Math.max(1, Math.abs(endX - startX)), Math.max(1, Math.abs(highY - lowY)))
         }
-        ctx.strokeStyle = Qt.rgba(row.trace.r, row.trace.g, row.trace.b, 0.28)
-        ctx.lineWidth = 1
-        ctx.stroke()
 
         ctx.beginPath()
         for (var i = 0; i < data.length; i++) {
@@ -879,8 +928,12 @@ Ui.BarWidget {
         if (root.hoveredSeries === row.series
             && root.hoveredSampleIndex >= 0 && root.hoveredSampleIndex < data.length) {
           var hovered = data[root.hoveredSampleIndex]
-          var guideX = row.pointX(root.hoveredSampleIndex, data, now, logDuration)
-          var plottedPercent = root.graphPercent(row.series, hovered, scaleMax)
+          var guideElapsed = root.hoveredIsPeak ? Number(hovered[row.series + "MaxElapsed"]) : hovered.elapsed
+          if (!isFinite(guideElapsed)) guideElapsed = hovered.elapsed
+          var guideX = row.xAtElapsed(guideElapsed, now, logDuration)
+          var plottedPercent = root.hoveredIsPeak
+            ? root.graphRangePercent(row.series, hovered, "Max", scaleMax)
+            : root.graphPercent(row.series, hovered, scaleMax)
           var guideY = height - 2 - plottedPercent * (height - 4) / 100
           ctx.beginPath()
           ctx.moveTo(guideX, 0)
@@ -905,6 +958,7 @@ Ui.BarWidget {
             if (!root.controlHeld) {
               root.hoveredSeries = row.series
               root.hoveredSampleIndex = row.sampleIndexAt(graphHover.mouseX)
+              root.hoveredIsPeak = false
             }
           }
         }
@@ -924,6 +978,7 @@ Ui.BarWidget {
           if (!root.controlHeld) {
             root.hoveredSeries = row.series
             root.hoveredSampleIndex = row.sampleIndexAt(mouse.x)
+            root.hoveredIsPeak = false
           }
         }
         onExited: {
@@ -931,6 +986,7 @@ Ui.BarWidget {
           if (!root.controlHeld && root.hoveredSeries === row.series) {
             root.hoveredSeries = ""
             root.hoveredSampleIndex = -1
+            root.hoveredIsPeak = false
           }
         }
       }
