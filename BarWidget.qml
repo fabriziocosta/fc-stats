@@ -83,7 +83,7 @@ Ui.BarWidget {
   readonly property real controlGap: Style.space(8)
   readonly property real controlHeight: Style.spacing.controlHeight
   readonly property real controlUnitWidth: controlLabelWidth + controlGap + controlWidth
-  readonly property real controlGroupWidth: controlUnitWidth * 2 + controlWidth + controlGap * 2
+  readonly property real controlGroupWidth: controlUnitWidth * 3 + controlGap * 2
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -707,20 +707,35 @@ Ui.BarWidget {
               onModified: function(next) { root.updateSetting("chartHeight", next) }
             }
           }
-          Ui.Button {
-            id: resetButton
-            width: root.controlWidth
+          Item {
+            width: root.controlUnitWidth
             height: root.controlHeight
-            iconText: "󰑐"
-            text: strings.t("reset")
-            tooltipText: strings.t("resetTooltip")
-            bordered: true
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            fontSize: Style.font.caption
-            horizontalPadding: Style.space(5)
-            verticalPadding: Style.space(2)
-            onClicked: root.resetHistory()
+            Text {
+              width: root.controlLabelWidth
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "󰑐"
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+              horizontalAlignment: Text.AlignHCenter
+            }
+            Ui.Button {
+              id: resetButton
+              x: root.controlLabelWidth + root.controlGap
+              width: root.controlWidth
+              height: root.controlHeight
+              text: strings.t("reset")
+              tooltipText: strings.t("resetTooltip")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              horizontalPadding: Style.space(5)
+              verticalPadding: Style.space(2)
+              onClicked: root.resetHistory()
+            }
           }
         }
       }
