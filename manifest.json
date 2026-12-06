@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "fc-stats",
+  "name": "FC Stats",
+  "version": "1.1.0",
+  "author": "fc",
+  "repository": "https://github.com/fabriziocosta/fc-stats",
+  "description": "Session history for CPU, memory, GPU, storage, network, thermal, and battery metrics.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "FC Stats",
+    "description": "Session performance history",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
