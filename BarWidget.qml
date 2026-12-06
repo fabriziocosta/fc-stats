@@ -37,6 +37,11 @@ Ui.BarWidget {
   property real sessionStartElapsed: -1
   property string hoveredSeries: ""
   property int hoveredSampleIndex: -1
+  property bool controlHeld: false
+  property var cursorGraph: null
+  property real cursorX: 0
+  property bool cursorInsideGraph: false
+  onPanelOpenChanged: if (!panelOpen) updateControlState(false)
   readonly property int maxHistorySamples: 12000
   readonly property int maxChartWidth: 1200
   readonly property int maxChartHeight: 240
@@ -394,6 +399,23 @@ Ui.BarWidget {
     return new Date(timestamp).toLocaleString(Qt.locale(Commons.I18n.formatLocale), "yyyy-MM-dd HH:mm:ss")
   }
 
+  function updateControlState(held) {
+    if (controlHeld === held) return
+    controlHeld = held
+    if (held) {
+      if (cursorInsideGraph && cursorGraph) {
+        hoveredSeries = cursorGraph.series
+        hoveredSampleIndex = cursorGraph.peakWithinPixels(cursorX, 20)
+      }
+    } else if (cursorInsideGraph && cursorGraph) {
+      hoveredSeries = cursorGraph.series
+      hoveredSampleIndex = cursorGraph.sampleIndexAt(cursorX)
+    } else {
+      hoveredSeries = ""
+      hoveredSampleIndex = -1
+    }
+  }
+
   function resetHistory() {
     root.broadcast("clearHistoryLocal")
     root.broadcast("sample")
@@ -493,12 +515,13 @@ Ui.BarWidget {
     onTriggered: root.sample()
   }
 
-  Ui.PopupCard {
+  Ui.KeyboardPanel {
     id: popup
     anchorItem: button
     bar: root.bar
     owner: root
     open: root.panelOpen
+    focusTarget: keyCatcher
     contentWidth: popup.fittedContentWidth(Math.max(root.chartWidth + Style.space(34),
                                                      root.controlGroupWidth + Style.space(24)))
     contentHeight: popup.fittedContentHeight(content.implicitHeight)
@@ -507,6 +530,27 @@ Ui.BarWidget {
       id: content
       width: parent.width
       spacing: Style.space(10)
+
+      Item {
+        id: keyCatcher
+        width: 0
+        height: 0
+        focus: root.panelOpen
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Control) {
+            root.updateControlState(true)
+            event.accepted = true
+          }
+        }
+        Keys.onReleased: function(event) {
+          if (event.key === Qt.Key_Control) {
+            root.updateControlState(false)
+            event.accepted = true
+          }
+        }
+        onActiveFocusChanged: if (!activeFocus) root.updateControlState(false)
+      }
 
       Item {
         width: parent.width
@@ -713,6 +757,29 @@ Ui.BarWidget {
       return low
     }
 
+    function peakWithinPixels(x, radius) {
+      var data = root.samples
+      if (data.length === 0) return -1
+      var now = data[data.length - 1].elapsed
+      var duration = Math.max(1000, now - root.sessionStartElapsed)
+      var logDuration = Math.log(1 + duration / 1000)
+      var bestIndex = -1
+      var bestValue = -Infinity
+      var bestDistance = Infinity
+      for (var i = 0; i < data.length; i++) {
+        var px = pointX(i, data, now, logDuration)
+        var distance = Math.abs(px - x)
+        if (distance > radius) continue
+        var value = root.graphValue(row.series, data[i])
+        if (value > bestValue || (value === bestValue && distance < bestDistance)) {
+          bestIndex = i
+          bestValue = value
+          bestDistance = distance
+        }
+      }
+      return bestIndex >= 0 ? bestIndex : sampleIndexAt(x)
+    }
+
     Text {
       id: metricLabel
       anchors.left: parent.left
@@ -832,8 +899,13 @@ Ui.BarWidget {
         function onSamplesChanged() {
           if (root.panelOpen) graph.requestPaint()
           if (graphHover.containsMouse) {
-            root.hoveredSeries = row.series
-            root.hoveredSampleIndex = row.sampleIndexAt(graphHover.mouseX)
+            root.cursorGraph = row
+            root.cursorX = graphHover.mouseX
+            root.cursorInsideGraph = true
+            if (!root.controlHeld) {
+              root.hoveredSeries = row.series
+              root.hoveredSampleIndex = row.sampleIndexAt(graphHover.mouseX)
+            }
           }
         }
         function onPanelOpenChanged() { if (root.panelOpen) graph.requestPaint() }
@@ -846,11 +918,17 @@ Ui.BarWidget {
         hoverEnabled: true
         acceptedButtons: Qt.NoButton
         onPositionChanged: function(mouse) {
-          root.hoveredSeries = row.series
-          root.hoveredSampleIndex = row.sampleIndexAt(mouse.x)
+          root.cursorGraph = row
+          root.cursorX = mouse.x
+          root.cursorInsideGraph = true
+          if (!root.controlHeld) {
+            root.hoveredSeries = row.series
+            root.hoveredSampleIndex = row.sampleIndexAt(mouse.x)
+          }
         }
         onExited: {
-          if (root.hoveredSeries === row.series) {
+          if (root.cursorGraph === row) root.cursorInsideGraph = false
+          if (!root.controlHeld && root.hoveredSeries === row.series) {
             root.hoveredSeries = ""
             root.hoveredSampleIndex = -1
           }
